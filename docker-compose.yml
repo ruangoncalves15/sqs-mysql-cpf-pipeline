@@ -1,0 +1,108 @@
+version: '3.8'
+
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: labsqs-mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: labsqs
+      MYSQL_USER: labsqs
+      MYSQL_PASSWORD: labsqs
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./src/db/migrations:/docker-entrypoint-initdb.d
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-proot"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  localstack:
+    image: localstack/localstack:latest
+    container_name: labsqs-localstack
+    ports:
+      - "4566:4566"
+      - "4510-4559:4510-4559"
+    environment:
+      SERVICES: s3,sqs,ssm
+      DEBUG: 1
+      DATA_DIR: /tmp/localstack/data
+      PERSISTENCE: 1
+    volumes:
+      - localstack_data:/tmp/localstack
+      - ./scripts/init-localstack.sh:/etc/localstack/init/ready.d/init-localstack.sh
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:4566/_localstack/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  ingest-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: labsqs-ingest
+    command: ["node", "dist/services/ingest/index.js"]
+    ports:
+      - "3000:3000"
+    environment:
+      - MYSQL_HOST=mysql
+      - MYSQL_PORT=3306
+      - MYSQL_DATABASE=labsqs
+      - MYSQL_USER=labsqs
+      - MYSQL_PASSWORD=labsqs
+      - DATABASE_URL=mysql://labsqs:labsqs@mysql:3306/labsqs
+      - AWS_REGION=us-east-1
+      - AWS_ACCESS_KEY_ID=test
+      - AWS_SECRET_ACCESS_KEY=test
+      - AWS_ENDPOINT_URL=http://localstack:4566
+      - SQS_QUEUE_URL=http://localstack:4566/000000000000/lab-sqs-batches.fifo
+      - SQS_DLQ_URL=http://localstack:4566/000000000000/lab-sqs-dlq.fifo
+      - S3_BUCKET=lab-sqs-files
+      - LOG_LEVEL=info
+      - LOG_PRETTY=true
+    depends_on:
+      mysql:
+        condition: service_healthy
+      localstack:
+        condition: service_healthy
+    restart: unless-stopped
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: labsqs-worker
+    command: ["node", "dist/services/worker/index.js"]
+    environment:
+      - MYSQL_HOST=mysql
+      - MYSQL_PORT=3306
+      - MYSQL_DATABASE=labsqs
+      - MYSQL_USER=labsqs
+      - MYSQL_PASSWORD=labsqs
+      - DATABASE_URL=mysql://labsqs:labsqs@mysql:3306/labsqs
+      - AWS_REGION=us-east-1
+      - AWS_ACCESS_KEY_ID=test
+      - AWS_SECRET_ACCESS_KEY=test
+      - AWS_ENDPOINT_URL=http://localstack:4566
+      - SQS_QUEUE_URL=http://localstack:4566/000000000000/lab-sqs-batches.fifo
+      - SQS_DLQ_URL=http://localstack:4566/000000000000/lab-sqs-dlq.fifo
+      - S3_BUCKET=lab-sqs-files
+      - WORKER_CONCURRENCY=3
+      - BATCH_SIZE=1000
+      - LOG_LEVEL=info
+      - LOG_PRETTY=true
+    depends_on:
+      mysql:
+        condition: service_healthy
+      localstack:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  mysql_data:
+  localstack_data:
